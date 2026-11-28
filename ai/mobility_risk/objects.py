@@ -169,6 +169,11 @@ def combine_reports(metric_report, object_report, metric_mask, object_mask):
 
 
 def segment(image, model_path, device="auto", inference_confidence=0.15):
+    predict, metadata = load_segmenter(model_path, device, inference_confidence)
+    return predict(image), metadata
+
+
+def load_segmenter(model_path, device="auto", inference_confidence=0.15):
     import torch
     from ultralytics import YOLO
 
@@ -178,19 +183,22 @@ def segment(image, model_path, device="auto", inference_confidence=0.15):
     model = YOLO(str(model_path))
     if model.task != "segment":
         raise ValueError("--segment-model deve indicar pesos de segmentação de instâncias.")
-    prediction = model.predict(image, conf=inference_confidence, retina_masks=True,
-                               imgsz=640, device=selected, verbose=False)[0]
-    instances = []
-    if prediction.masks is not None:
-        masks = prediction.masks.data.cpu().numpy() >= 0.5
-        for mask, box in zip(masks, prediction.boxes):
-            if mask.shape != (image.height, image.width):
-                raise ValueError("Segmentador retornou máscaras fora da resolução original.")
-            instances.append(Instance(mask, prediction.names[int(box.cls.item())], float(box.conf.item())))
-    return instances, {"model": str(model_path), "architecture": model_path.name,
-                       "weights_sha256": hashlib.sha256(model_path.read_bytes()).hexdigest(),
-                       "inference_confidence": inference_confidence, "imgsz": 640,
-                       "device": selected}
+    def predict(image):
+        prediction = model.predict(image, conf=inference_confidence, retina_masks=True,
+                                   imgsz=640, device=selected, verbose=False)[0]
+        instances = []
+        if prediction.masks is not None:
+            masks = prediction.masks.data.cpu().numpy() >= 0.5
+            for mask, box in zip(masks, prediction.boxes):
+                if mask.shape != (image.height, image.width):
+                    raise ValueError("Segmentador retornou máscaras fora da resolução original.")
+                instances.append(Instance(mask, prediction.names[int(box.cls.item())], float(box.conf.item())))
+        return instances
+
+    return predict, {"model": str(model_path), "architecture": model_path.name,
+                     "weights_sha256": hashlib.sha256(model_path.read_bytes()).hexdigest(),
+                     "inference_confidence": inference_confidence, "imgsz": 640,
+                     "device": selected}
 
 
 def save_instances(path, instances, image_shape, image_sha256, metadata):

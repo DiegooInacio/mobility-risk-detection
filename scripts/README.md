@@ -1,5 +1,126 @@
 # Scripts
 
+## Avaliação complementar com fotos de smartphone
+
+Use `fotos/smartphone-avaliacao/` para guardar as fotos novas e uma cópia de
+`experiments/smartphone-anotacoes.csv` com o nome `anotacoes.csv`. A planilha
+propõe 20 fotos em dois ambientes. Em cada ambiente, são três com cadeira
+central, três com cadeira lateral, duas sem cadeira e duas com cadeira ao fundo.
+Fotografe com a câmera principal em 1×, mantendo altura e inclinação semelhantes.
+
+Defina o alvo antes de rodar a POC. O alvo é uma cadeira na direção frontal
+pretendida, inclusive ao fundo se estiver nessa direção. Prepare as cenas com
+no máximo uma cadeira que deva gerar alerta. Em `alvo_frontal`, preencha
+`sim` ou `nao` e atualize os nomes dos arquivos conforme necessário.
+Quando houver alvo, anote a menor caixa que envolve a parte visível da
+cadeira com `left,top,right,bottom` em pixels na imagem orientada como aparece
+na tela. O limite direito e inferior são exclusivos. Deixe as coordenadas
+vazias quando não houver alvo.
+
+```bash
+python scripts/evaluate_smartphone.py --check
+python scripts/evaluate_smartphone.py
+```
+
+A execução usa YOLO11n-seg e a regra de ocupação com os mesmos limiares do
+NYU. A localização manual é avaliada pela interseção sobre união (IoU) entre
+caixas, com limiar de 0,50. No NYU, o pareamento foi entre máscaras. Os dois
+resultados devem ser interpretados de acordo com suas respectivas anotações.
+O script grava decisões, resumo e imagens marcadas em
+`outputs/smartphone-avaliacao/`. Verde indica o alvo manual, amarelo delimita
+a região frontal e vermelho destaca a previsão que acionou o alerta.
+Havendo mais de um alerta, no máximo um é associado ao alvo.
+Para repetir, escolha uma pasta nova com `--output`.
+
+## Preparar o lote piloto do NYU Depth V2
+
+Com o [arquivo rotulado oficial](https://cs.nyu.edu/~fergus/datasets/nyu_depth_v2.html)
+em `outputs/datasets/nyu-depth-v2/nyu_depth_v2_labeled.mat`, execute na raiz:
+
+```bash
+python -m pip install -e '.[nyu]'
+python scripts/prepare_nyu.py
+```
+
+O piloto fica em `outputs/datasets/nyu-depth-v2/pilot/`. São 40 imagens para
+desenvolvimento e 60 reservadas para avaliação, com uma imagem por cena e semente
+2026. Essa é uma divisão própria do piloto. O manifesto registra a divisão, os
+identificadores originais (base 1), os nomes de classes e o SHA-256 do arquivo
+de origem. Para repetir, use outro destino com `--output`. O script também
+aceita `--source`, `--development`, `--evaluation` e `--seed`.
+
+Cada pasta `frame-XXXX` contém `rgb.png`, `depth_raw_m.npy` em metros,
+`depth_valid.npy`, `labels.npy` e `instances.npy`. Use o par de classe e
+instância ao recuperar a máscara anotada de um objeto. O índice 0 em
+`labels.npy` indica pixel sem rótulo.
+
+Para comparar abordagens, use o mesmo RGB e as mesmas instâncias previstas.
+Comece por cadeiras, mapeando os rótulos NYU para a classe correspondente do
+segmentador. Use as máscaras anotadas para conferir reconhecimento e posição.
+Compare o erro de profundidade apenas em pixels válidos do Kinect. Se houver
+cobertura suficiente, compare também a profundidade mediana da mesma região
+anotada, com o limiar de proximidade fixado no desenvolvimento.
+
+Fixe critérios, mapeamento e parâmetros nas 40 imagens de desenvolvimento.
+Nas 60 reservadas, compare ocupação, atenção e a regra por objetos com
+profundidade para os alvos definidos. Registre os inconclusivos e conte os
+alertas por alvo antes de resumir os resultados. A proximidade e a ocupação
+exigem referências próprias. O dataset anota objetos e profundidade, enquanto
+o julgamento sobre trajetória e utilidade do alerta exige um protocolo
+separado. As fotos de smartphone complementam essa avaliação.
+
+Para verificar a cobertura das anotações nas 40 imagens de desenvolvimento:
+
+```bash
+python scripts/audit_nyu.py
+```
+
+O script grava `development-audit.csv` no piloto com uma linha por foto e
+os detalhes de cada instância anotada como `chair`. Nesta triagem, uma cadeira
+frontal satisfaz os critérios espaciais atuais aplicados à máscara anotada.
+O critério inicial de proximidade exige que pelo menos 10% dos pixels da cadeira
+na região frontal estejam a até 2 m de profundidade. O script calcula os
+limites possíveis dessa proporção considerando os pixels sem medição válida.
+Quando esses limites cruzam o limiar, a proximidade fica indeterminada.
+Essa triagem usa as anotações e serve para dimensionar a amostra antes da
+comparação dos modelos.
+
+Com as dependências `.[objects]` instaladas, rode a comparação no grupo de
+desenvolvimento:
+
+```bash
+python scripts/evaluate_nyu.py --device cpu
+```
+
+O script carrega os dois modelos uma vez e usa o RGB de cada quadro nas
+inferências. Reutiliza as mesmas máscaras previstas da classe `chair` em
+ocupação, atenção (margem de 15%) e objetos com profundidade (limite estimado
+de 2 m). Para localizar instâncias anotadas, associa as máscaras um a um pela
+maior interseção sobre união (IoU), com mínimo de 0,50 e confiança de 0,35.
+
+Em `development-comparison/`, `decisions.csv` traz os resultados por foto,
+`chairs.csv` traz a localização e os alertas por cadeira anotada, e
+`summary.json` reúne as contagens e os erros de profundidade. O erro é
+calculado em metros, sem ajuste de escala, usando os pixels com medição válida
+na região frontal das máscaras anotadas. Valores de viés positivos indicam
+superestimação da profundidade. As imagens em `examples/` mostram casos
+frontais e diferenças na quantidade de alertas entre as duas regras espaciais.
+Para repetir a execução, use um novo `--output`.
+
+Depois de fixar os critérios no desenvolvimento, execute o mesmo comparador
+nas 60 imagens reservadas:
+
+```bash
+python scripts/evaluate_nyu.py --split evaluation --device cpu
+```
+
+Os relatórios e exemplos dessa execução ficam em
+`outputs/datasets/nyu-depth-v2/evaluation-comparison/`. Compare a identificação
+da cadeira anotada em `chairs.csv` e os alertas por foto em `decisions.csv`.
+O primeiro exige correspondência da máscara com a anotação. O segundo indica
+se houve alerta na cena. Os casos inconclusivos e as referências de profundidade
+indeterminadas têm categorias próprias.
+
 ## Comparar margens ao redor das caixas
 
 ```bash
